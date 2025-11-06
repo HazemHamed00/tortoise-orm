@@ -226,10 +226,87 @@ class F(Expression):
         return self._combine(other, Connector.pow, True)
 
 
+class OuterRef(Expression):
+    """
+    Reference to a field from an outer query in a subquery.
+
+    Used in conjunction with Subquery to create correlated subqueries.
+
+    Example:
+        SavedPost.filter(
+            user_id=user.id,
+            post_id=OuterRef("id")  # References Post.id from outer query
+        )
+
+    :param field_name: The name of the field in the outer query to reference.
+    """
+
+    def __init__(self, field_name: str) -> None:
+        self.field_name = field_name
+        self._resolved_field: PypikaField | None = None
+
+    def resolve(self, resolve_context: ResolveContext) -> ResolveResult:
+        # OuterRef should be resolved in the context of the outer query
+        # When used in a Subquery, it will be replaced with the actual field reference
+        if self._resolved_field is None:
+            raise FieldError(
+                f"OuterRef('{self.field_name}') used outside of a subquery context"
+            )
+        return ResolveResult(term=self._resolved_field)
+
+    def _resolve_for_outer_context(self, outer_context: ResolveContext) -> Term:
+        """
+        Resolves the OuterRef to a field from the outer query context.
+        This is called by Subquery when building the subquery SQL.
+        """
+        # Get the database column name for the field
+        try:
+            db_field_name = outer_context.model._meta.fields_db_projection[self.field_name]
+        except KeyError:
+            raise FieldError(
+                f"Field '{self.field_name}' not found on outer model {outer_context.model.__name__}"
+            ) from None
+
+        # Get the table name from the outer context
+        table_name = outer_context.model._meta.db_table
+
+        # Create a RawSQL term that explicitly includes the table qualifier
+        # This ensures the table name is preserved in the generated SQL
+        return RawSQL(f'"{table_name}"."{db_field_name}"')
+
+
 class Subquery(Term):
     def __init__(self, query: AwaitableQuery) -> None:
         super().__init__()
         self.query = query
+        self._outer_refs_resolved = False
+
+    def resolve_outer_refs(self, outer_context: ResolveContext) -> None:
+        """
+        Find all OuterRef instances in the query and resolve them to the outer context.
+        This should be called before the subquery SQL is generated.
+        """
+        if self._outer_refs_resolved:
+            return
+
+        # Walk through the query's Q objects and resolve OuterRefs
+        if hasattr(self.query, "_q_objects") and self.query._q_objects:
+            for q_obj in self.query._q_objects:
+                self._resolve_outer_refs_in_q(q_obj, outer_context)
+
+        self._outer_refs_resolved = True
+
+    def _resolve_outer_refs_in_q(self, q_obj: Q, outer_context: ResolveContext) -> None:
+        """Recursively resolve OuterRef instances in Q objects."""
+        # Process filter values
+        for key, value in q_obj.filters.items():
+            if isinstance(value, OuterRef):
+                # Resolve the OuterRef and replace it with the resolved field
+                q_obj.filters[key] = value._resolve_for_outer_context(outer_context)
+
+        # Process child Q objects
+        for child in q_obj.children:
+            self._resolve_outer_refs_in_q(child, outer_context)
 
     def get_sql(self, ctx: SqlContext) -> str:
         self.query._choose_db_if_not_chosen()

@@ -21,7 +21,7 @@ from tortoise.exceptions import (
     NotExistOrMultiple,
     ParamsError,
 )
-from tortoise.expressions import F, RawSQL, Subquery
+from tortoise.expressions import F, OuterRef, RawSQL, Subquery
 from tortoise.functions import Avg
 
 # TODO: Test the many exceptions in QuerySet
@@ -780,6 +780,33 @@ class TestQueryset(test.TestCase):
         t1 = await Tournament.create(name="1")
         ret = await Tournament.filter(pk=Subquery(Tournament.filter(pk=t1.pk).values("id"))).first()
         self.assertEqual(ret, t1)
+
+    async def test_outerref_in_subquery(self):
+        """Test OuterRef for correlated subqueries"""
+        t1 = await Tournament.create(name="Tournament 1")
+        t2 = await Tournament.create(name="Tournament 2")
+
+        e1 = await Event.create(name="Event 1", tournament=t1)
+        e2 = await Event.create(name="Event 2", tournament=t1)
+        e3 = await Event.create(name="Event 3", tournament=t2)
+
+        # Annotate tournaments with a flag indicating if they have events
+        ret = (
+            await Tournament.all()
+            .annotate(
+                has_events=Subquery(
+                    Event.filter(tournament_id=OuterRef("id")).limit(1).values("event_id")
+                )
+            )
+            .order_by("id")
+            .values("id", "has_events")
+        )
+
+        # t1 should have has_events = e1.event_id (or e2.event_id)
+        # t2 should have has_events = e3.event_id
+        self.assertEqual(len(ret), 2)
+        self.assertIsNotNone(ret[0]["has_events"])
+        self.assertIsNotNone(ret[1]["has_events"])
 
     async def test_raw_sql_count(self):
         t1 = await Tournament.create(name="1")

@@ -261,19 +261,27 @@ class AwaitableQuery(Generic[MODEL]):
         if not self._annotations:
             return False
 
+        # First pass: resolve OuterRefs in Subqueries
+        from tortoise.expressions import Subquery
+
+        outer_context = ResolveContext(
+            model=self.model,
+            table=self.model._meta.basetable,
+            annotations=self._annotations,
+            custom_filters=self._custom_filters,
+        )
+
+        for annotation in self._annotations.values():
+            if isinstance(annotation, Subquery):
+                annotation.resolve_outer_refs(outer_context)
+
+        # Second pass: resolve annotations normally
         annotation_info: dict[str, ResolveResult] = {}
         for key, annotation in self._annotations.items():
             if isinstance(annotation, Term):
                 annotation_info[key] = ResolveResult(term=annotation)
             else:
-                annotation_info[key] = annotation.resolve(
-                    ResolveContext(
-                        model=self.model,
-                        table=self.model._meta.basetable,
-                        annotations=self._annotations,
-                        custom_filters=self._custom_filters,
-                    )
-                )
+                annotation_info[key] = annotation.resolve(outer_context)
 
         for key, info in annotation_info.items():
             for join in info.joins:
