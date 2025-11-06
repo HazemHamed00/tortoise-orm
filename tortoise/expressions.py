@@ -226,6 +226,38 @@ class F(Expression):
         return self._combine(other, Connector.pow, True)
 
 
+class OuterRef(F):
+    """
+    OuterRef() can be used to reference a field from an outer query when constructing
+    correlated subqueries. It works like F() but marks the field reference as belonging
+    to the outer query rather than the current (sub)query.
+
+    This is useful when you need to reference a field from the main query within a
+    Subquery expression.
+
+    :param name: The name of the field to reference from the outer query.
+
+    Example usage::
+
+        from tortoise.expressions import OuterRef, Subquery
+
+        # Get the latest comment for each post
+        latest_comment = Comment.filter(
+            post=OuterRef('id')
+        ).order_by('-created_at').limit(1).values('text')
+
+        posts = await Post.annotate(
+            latest_comment_text=Subquery(latest_comment)
+        ).all()
+    """
+
+    def resolve(self, resolve_context: ResolveContext) -> ResolveResult:
+        # OuterRef resolves to a simple field reference without table qualification
+        # This allows it to reference the outer query's table
+        term = PypikaField(self.name)
+        return ResolveResult(term=term, output_field=None, joins=[])
+
+
 class Subquery(Term):
     def __init__(self, query: AwaitableQuery) -> None:
         super().__init__()

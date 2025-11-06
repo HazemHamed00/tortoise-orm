@@ -109,6 +109,39 @@ Subquery expressions can be utilized in both ``filter()`` and ``annotate()`` ope
     await Tournament.annotate(ids=Subquery(Tournament.all().limit(1).values("id"))).values("ids", "id")
     await Tournament.filter(pk=Subquery(Tournament.filter(pk=t1.pk).values("id"))).first()
 
+OuterRef
+========
+
+OuterRef is used to reference a field from an outer query when constructing correlated subqueries. It enables creating complex queries where a subquery needs to reference a field from its enclosing query.
+
+OuterRef works similarly to F expressions, but specifically marks field references as belonging to the outer query rather than the current (sub)query context.
+
+Example usage with correlated subqueries:
+
+.. code-block:: python3
+
+    from tortoise.expressions import OuterRef, Subquery
+
+    # Get the latest comment text for each post
+    latest_comment = Comment.filter(
+        post=OuterRef('id')
+    ).order_by('-created_at').limit(1).values('text')
+
+    posts = await Post.annotate(
+        latest_comment_text=Subquery(latest_comment)
+    ).all()
+
+    # Get the count of related items
+    related_count = RelatedModel.filter(
+        parent_id=OuterRef('pk')
+    ).count()
+
+    parents = await ParentModel.annotate(
+        related_count=Subquery(related_count)
+    ).all()
+
+.. autoclass:: tortoise.expressions.OuterRef
+
 RawSQL
 ======
 

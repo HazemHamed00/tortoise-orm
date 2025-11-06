@@ -21,7 +21,7 @@ from tortoise.exceptions import (
     NotExistOrMultiple,
     ParamsError,
 )
-from tortoise.expressions import F, RawSQL, Subquery
+from tortoise.expressions import F, OuterRef, RawSQL, Subquery
 from tortoise.functions import Avg
 
 # TODO: Test the many exceptions in QuerySet
@@ -780,6 +780,58 @@ class TestQueryset(test.TestCase):
         t1 = await Tournament.create(name="1")
         ret = await Tournament.filter(pk=Subquery(Tournament.filter(pk=t1.pk).values("id"))).first()
         self.assertEqual(ret, t1)
+
+    async def test_outerref_with_subquery(self):
+        """Test OuterRef in a correlated subquery to count events per tournament."""
+        t1 = await Tournament.create(name="Tournament 1")
+        t2 = await Tournament.create(name="Tournament 2")
+
+        # Create events for tournaments
+        await Event.create(name="Event 1-1", tournament=t1)
+        await Event.create(name="Event 1-2", tournament=t1)
+        await Event.create(name="Event 2-1", tournament=t2)
+
+        # Use OuterRef to create a correlated subquery that counts events per tournament
+        event_count_query = Event.filter(tournament_id=OuterRef("id")).count()
+
+        ret = (
+            await Tournament.annotate(event_count=Subquery(event_count_query))
+            .values("id", "name", "event_count")
+        )
+
+        # Sort results by id for consistent comparison
+        ret = sorted(ret, key=lambda x: x["id"])
+
+        self.assertEqual(len(ret), 2)
+        self.assertEqual(ret[0]["event_count"], 2)  # t1 has 2 events
+        self.assertEqual(ret[1]["event_count"], 1)  # t2 has 1 event
+
+    async def test_outerref_latest_related(self):
+        """Test OuterRef to get the latest event name for each tournament."""
+        t1 = await Tournament.create(name="Tournament 1")
+        t2 = await Tournament.create(name="Tournament 2")
+
+        # Create events with different names
+        await Event.create(name="First Event", tournament=t1)
+        e2 = await Event.create(name="Latest Event", tournament=t1)
+        await Event.create(name="Single Event", tournament=t2)
+
+        # Use OuterRef to reference the tournament's id from the outer query
+        latest_event_name = (
+            Event.filter(tournament_id=OuterRef("id"))
+            .order_by("-event_id")
+            .limit(1)
+            .values("name")
+        )
+
+        ret = (
+            await Tournament.filter(id=t1.id)
+            .annotate(latest_event=Subquery(latest_event_name))
+            .values("name", "latest_event")
+        )
+
+        self.assertEqual(len(ret), 1)
+        self.assertEqual(ret[0]["latest_event"], "Latest Event")
 
     async def test_raw_sql_count(self):
         t1 = await Tournament.create(name="1")
